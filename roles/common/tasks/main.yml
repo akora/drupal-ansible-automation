@@ -1,0 +1,21 @@
+---
+- name: Install common packages
+  ansible.builtin.apt:
+    name:
+      - vim
+      - htop
+      - btop
+      - git
+      - curl
+      - wget
+      - unzip
+      - net-tools
+      - ntp
+      - tree
+      - nmap
+      - rsync
+    state: present
+  register: apt_install_common
+  until: apt_install_common is succeeded
+  retries: 10
+  delay: 30

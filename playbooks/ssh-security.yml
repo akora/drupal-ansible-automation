@@ -1,0 +1,79 @@
+---
+- name: SSH Security Hardening
+  hosts: droplets
+  become: yes
+  vars_files:
+    - ../vars.yml
+    - ../drupal-vars.yml
+  vars:
+    # SSH Security Configuration
+    ssh_port: 22
+    ssh_permit_root_login: "no"  # Disable direct root login
+    ssh_max_auth_tries: 3
+    ssh_client_alive_interval: 300
+    ssh_client_alive_count_max: 2
+    ssh_login_grace_time: 60
+    
+  tasks:
+    - name: Backup current SSH configuration
+      copy:
+        src: /etc/ssh/sshd_config
+        dest: /etc/ssh/sshd_config.backup
+        remote_src: yes
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Configure SSH security settings
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: "{{ item.regexp }}"
+        line: "{{ item.line }}"
+        backup: yes
+      with_items:
+        - { regexp: '^#?PermitRootLogin', line: 'PermitRootLogin {{ ssh_permit_root_login }}' }
+        - { regexp: '^#?PasswordAuthentication', line: 'PasswordAuthentication no' }
+        - { regexp: '^#?PubkeyAuthentication', line: 'PubkeyAuthentication yes' }
+        - { regexp: '^#?AuthorizedKeysFile', line: 'AuthorizedKeysFile .ssh/authorized_keys' }
+        - { regexp: '^#?MaxAuthTries', line: 'MaxAuthTries {{ ssh_max_auth_tries }}' }
+        - { regexp: '^#?ClientAliveInterval', line: 'ClientAliveInterval {{ ssh_client_alive_interval }}' }
+        - { regexp: '^#?ClientAliveCountMax', line: 'ClientAliveCountMax {{ ssh_client_alive_count_max }}' }
+        - { regexp: '^#?LoginGraceTime', line: 'LoginGraceTime {{ ssh_login_grace_time }}' }
+        - { regexp: '^#?Protocol', line: 'Protocol 2' }
+        - { regexp: '^#?X11Forwarding', line: 'X11Forwarding no' }
+        - { regexp: '^#?PermitEmptyPasswords', line: 'PermitEmptyPasswords no' }
+        - { regexp: '^#?ChallengeResponseAuthentication', line: 'ChallengeResponseAuthentication no' }
+        - { regexp: '^#?UsePAM', line: 'UsePAM yes' }
+      notify: restart ssh
+
+    - name: Ensure admin user can still access via SSH
+      user:
+        name: "{{ ADMIN_USER }}"
+        groups: sudo
+        append: yes
+        shell: /bin/bash
+
+    - name: Ensure admin user has SSH key access
+      authorized_key:
+        user: "{{ ADMIN_USER }}"
+        key: "{{ lookup('file', '~/.ssh/do-droplet-key.pub') }}"
+        state: present
+
+    - name: Test SSH configuration
+      command: sshd -t
+      register: ssh_test
+      changed_when: false
+
+    - name: Display SSH configuration test result
+      debug:
+        msg: "SSH configuration test: {{ 'PASSED' if ssh_test.rc == 0 else 'FAILED' }}"
+
+    - name: Confirm SSH security hardening
+      debug:
+        msg: "🔒 SSH Security hardened! Root login disabled, key-only authentication enforced."
+
+  handlers:
+    - name: restart ssh
+      systemd:
+        name: sshd
+        state: restarted

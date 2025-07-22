@@ -1,0 +1,36 @@
+---
+# Drupal 11 Configuration Variables
+
+# Domain Configuration
+DRUPAL_USE_DOMAIN: true  # Switch to domain-based access
+DRUPAL_DOMAIN_NAME: "your-domain.com"  # Primary domain
+DRUPAL_IP_ACCESS: true  # Keep IP access as fallback
+
+# Cloudflare Configuration
+CLOUDFLARE_SSL: true  # Enable Cloudflare HTTPS termination
+CLOUDFLARE_FLEXIBLE_SSL: true  # Cloudflare handles HTTPS, backend uses HTTP
+
+# IP Access Control (for production security)
+DRUPAL_BLOCK_IP_ACCESS: true  # Enable IP blocking and redirect to domain
+DRUPAL_IP_REDIRECT_TO_DOMAIN: true  # Redirect IP access to domain
+DRUPAL_IP_BLOCK_METHOD: "redirect"  # Options: "redirect", "block", "close"
+
+# Database Configuration  
+DRUPAL_DB_NAME: drupal_db
+DRUPAL_DB_USER: drupal_user
+DRUPAL_DB_PASSWORD: "your_secure_db_password"
+DRUPAL_DB_ROOT_PASSWORD: "your_secure_root_password"
+
+# Drupal Configuration
+DRUPAL_ADMIN_USER: admin
+DRUPAL_ADMIN_PASSWORD: "your_secure_admin_password"
+DRUPAL_SITE_NAME: "Your Drupal Site Name"
+DRUPAL_INSTALL_DIR: "/var/www/drupal"
+DRUPAL_WEB_ROOT: "/var/www/drupal/web"
+
+# Drush Configuration
+DRUSH_GLOBAL_INSTALL: true
+
+# System Configuration
+DRUPAL_USER: "{{ ADMIN_USER }}"
+DRUPAL_GROUP: "{{ ADMIN_USER }}"

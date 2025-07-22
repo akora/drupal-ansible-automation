@@ -1,0 +1,20 @@
+---
+- name: Create admin user
+  ansible.builtin.user:
+    name: "{{ ADMIN_USER }}"
+    shell: /bin/bash
+    groups: sudo
+    append: yes
+
+- name: Grant password-less sudo to admin user
+  ansible.builtin.lineinfile:
+    path: /etc/sudoers.d/{{ ADMIN_USER }}
+    line: "{{ ADMIN_USER }} ALL=(ALL) NOPASSWD: ALL"
+    create: yes
+    validate: 'visudo -cf %s'
+
+- name: Set up SSH key for admin user
+  ansible.posix.authorized_key:
+    user: "{{ ADMIN_USER }}"
+    key: "{{ SSH_PUBLIC_KEY }}"
+    state: present

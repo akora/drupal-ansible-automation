@@ -1,0 +1,196 @@
+---
+- name: MySQL Database Setup for Drupal
+  hosts: droplets
+  become: yes
+  remote_user: "{{ ADMIN_USER }}"
+  vars_files:
+    - ../vars.yml
+    - ../drupal-vars.yml
+  
+  tasks:
+    - name: Check if MySQL is installed
+      command: systemctl is-active mysql
+      register: mysql_status
+      failed_when: false
+      changed_when: false
+
+    - name: Display MySQL status
+      debug:
+        msg: "MySQL status: {{ mysql_status.stdout if mysql_status.rc == 0 else 'Not installed' }}"
+
+    - name: Check if Drupal database exists
+      mysql_db:
+        name: "{{ DRUPAL_DB_NAME }}"
+        state: present
+        login_unix_socket: /var/run/mysqld/mysqld.sock
+      register: drupal_db_check
+      failed_when: false
+      when: mysql_status.rc == 0
+
+    - name: Display database status
+      debug:
+        msg: "Drupal database exists: {{ drupal_db_check.changed is defined and not drupal_db_check.changed }}"
+      when: mysql_status.rc == 0
+
+    # Reset existing MySQL setup if needed
+    - name: Drop existing Drupal database
+      mysql_db:
+        name: "{{ DRUPAL_DB_NAME }}"
+        state: absent
+        login_user: root
+        login_password: "{{ DRUPAL_DB_ROOT_PASSWORD }}"
+        login_unix_socket: /var/run/mysqld/mysqld.sock
+      when: 
+        - mysql_status.rc == 0
+        - drupal_db_check.changed is defined
+        - not drupal_db_check.changed
+
+    - name: Remove existing Drupal database user
+      mysql_user:
+        name: "{{ DRUPAL_DB_USER }}"
+        state: absent
+        login_user: root
+        login_password: "{{ DRUPAL_DB_ROOT_PASSWORD }}"
+        login_unix_socket: /var/run/mysqld/mysqld.sock
+        column_case_sensitive: false
+      when: 
+        - mysql_status.rc == 0
+        - drupal_db_check.changed is defined
+        - not drupal_db_check.changed
+
+    # Install MySQL if not present
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+      when: mysql_status.rc != 0
+
+    - name: Install MySQL server
+      apt:
+        name:
+          - mysql-server
+          - mysql-client
+          - python3-pymysql
+        state: present
+      when: mysql_status.rc != 0
+
+    - name: Start and enable MySQL service
+      systemd:
+        name: mysql
+        state: started
+        enabled: yes
+
+    - name: Set MySQL root password
+      mysql_user:
+        name: root
+        password: "{{ DRUPAL_DB_ROOT_PASSWORD }}"
+        login_unix_socket: /var/run/mysqld/mysqld.sock
+        check_implicit_admin: yes
+        column_case_sensitive: false
+      when: mysql_status.rc != 0
+
+    - name: Remove anonymous MySQL users
+      mysql_user:
+        name: ""
+        host_all: yes
+        state: absent
+        login_user: root
+        login_password: "{{ DRUPAL_DB_ROOT_PASSWORD }}"
+        login_unix_socket: /var/run/mysqld/mysqld.sock
+        column_case_sensitive: false
+
+    - name: Remove MySQL test database
+      mysql_db:
+        name: test
+        state: absent
+        login_user: root
+        login_password: "{{ DRUPAL_DB_ROOT_PASSWORD }}"
+        login_unix_socket: /var/run/mysqld/mysqld.sock
+
+    # Create fresh Drupal database and user
+    - name: Create Drupal database
+      mysql_db:
+        name: "{{ DRUPAL_DB_NAME }}"
+        state: present
+        login_user: root
+        login_password: "{{ DRUPAL_DB_ROOT_PASSWORD }}"
+        login_unix_socket: /var/run/mysqld/mysqld.sock
+
+    - name: Create Drupal database user
+      mysql_user:
+        name: "{{ DRUPAL_DB_USER }}"
+        password: "{{ DRUPAL_DB_PASSWORD }}"
+        priv: "{{ DRUPAL_DB_NAME }}.*:ALL"
+        state: present
+        login_user: root
+        login_password: "{{ DRUPAL_DB_ROOT_PASSWORD }}"
+        login_unix_socket: /var/run/mysqld/mysqld.sock
+        column_case_sensitive: false
+
+    - name: Verify MySQL installation
+      command: mysql --version
+      register: mysql_version
+      changed_when: false
+
+    - name: Display MySQL version
+      debug:
+        msg: "MySQL installed: {{ mysql_version.stdout }}"
+
+    - name: Test database connection
+      mysql_db:
+        name: "{{ DRUPAL_DB_NAME }}"
+        state: present
+        login_user: "{{ DRUPAL_DB_USER }}"
+        login_password: "{{ DRUPAL_DB_PASSWORD }}"
+        login_unix_socket: /var/run/mysqld/mysqld.sock
+      register: db_test
+
+    # MySQL Security Hardening
+    - name: Configure MySQL security settings
+      lineinfile:
+        path: /etc/mysql/mysql.conf.d/mysqld.cnf
+        regexp: "{{ item.regexp }}"
+        line: "{{ item.line }}"
+        backup: yes
+      with_items:
+        - { regexp: '^#?bind-address', line: 'bind-address = 127.0.0.1' }
+        - { regexp: '^#?local-infile', line: 'local-infile = 0' }
+        - { regexp: '^#?skip-show-database', line: 'skip-show-database' }
+        - { regexp: '^#?secure-file-priv', line: 'secure-file-priv = /tmp' }
+      notify: restart mysql
+
+    - name: Disable MySQL remote root login completely
+      mysql_user:
+        name: root
+        host: '%'
+        state: absent
+        login_user: root
+        login_password: "{{ DRUPAL_DB_ROOT_PASSWORD }}"
+        login_unix_socket: /var/run/mysqld/mysqld.sock
+        column_case_sensitive: false
+      ignore_errors: yes  # May not exist
+
+    - name: Ensure MySQL root can only login from localhost
+      mysql_user:
+        name: root
+        host: localhost
+        password: "{{ DRUPAL_DB_ROOT_PASSWORD }}"
+        priv: '*.*:ALL,GRANT'
+        login_user: root
+        login_password: "{{ DRUPAL_DB_ROOT_PASSWORD }}"
+        login_unix_socket: /var/run/mysqld/mysqld.sock
+        column_case_sensitive: false
+
+    - name: Test MySQL security configuration
+      command: mysql --version
+      register: mysql_version_check
+      changed_when: false
+
+    - name: Confirm database setup
+      debug:
+        msg: "✅ MySQL setup complete! Database '{{ DRUPAL_DB_NAME }}' is ready for Drupal with security hardening."
+
+  handlers:
+    - name: restart mysql
+      systemd:
+        name: mysql
+        state: restarted

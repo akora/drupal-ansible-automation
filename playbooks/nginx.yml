@@ -1,0 +1,201 @@
+---
+- name: Nginx Web Server Setup for Drupal
+  hosts: droplets
+  become: yes
+  remote_user: "{{ ADMIN_USER }}"
+  vars_files:
+    - ../vars.yml
+    - ../drupal-vars.yml
+  
+  tasks:
+    - name: Check if Nginx is installed
+      command: nginx -v
+      register: nginx_status
+      failed_when: false
+      changed_when: false
+
+    - name: Display Nginx status
+      debug:
+        msg: "Nginx status: {{ nginx_status.stderr.split(' ')[2] if nginx_status.rc == 0 else 'Not installed' }}"
+
+    - name: Check if Drupal site configuration exists
+      stat:
+        path: /etc/nginx/sites-available/drupal
+      register: drupal_site_exists
+
+    - name: Display Drupal site configuration status
+      debug:
+        msg: "Drupal site config exists: {{ drupal_site_exists.stat.exists }}"
+
+    # Reset Nginx configuration if needed
+    - name: Remove existing Drupal site configuration
+      file:
+        path: /etc/nginx/sites-available/drupal
+        state: absent
+      when: drupal_site_exists.stat.exists
+
+    - name: Remove existing Drupal site symlink
+      file:
+        path: /etc/nginx/sites-enabled/drupal
+        state: absent
+      when: drupal_site_exists.stat.exists
+
+    - name: Clear Nginx access logs
+      file:
+        path: /var/log/nginx/drupal_access.log
+        state: absent
+      when: drupal_site_exists.stat.exists
+      ignore_errors: yes
+
+    - name: Clear Nginx error logs
+      file:
+        path: /var/log/nginx/drupal_error.log
+        state: absent
+      when: drupal_site_exists.stat.exists
+      ignore_errors: yes
+
+    # Install Nginx if not present
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+      when: nginx_status.rc != 0
+
+    - name: Install Nginx
+      apt:
+        name: nginx
+        state: present
+      when: nginx_status.rc != 0
+
+    - name: Start and enable Nginx service
+      systemd:
+        name: nginx
+        state: started
+        enabled: yes
+
+    - name: Remove default Nginx site
+      file:
+        path: /etc/nginx/sites-enabled/default
+        state: absent
+      notify: reload nginx
+
+    # Configure Nginx security and rate limiting
+    - name: Create rate limiting configuration
+      template:
+        src: ../templates/nginx-rate-limiting.conf
+        dest: /etc/nginx/conf.d/rate-limiting.conf
+        owner: root
+        group: root
+        mode: '0644'
+        backup: yes
+      notify: reload nginx
+
+    # Configure Nginx for Drupal
+    - name: Create Drupal site configuration
+      template:
+        src: ../templates/nginx-drupal.conf.j2
+        dest: /etc/nginx/sites-available/drupal
+        owner: root
+        group: root
+        mode: '0644'
+        backup: yes
+      notify: reload nginx
+
+    - name: Enable Drupal site
+      file:
+        src: /etc/nginx/sites-available/drupal
+        dest: /etc/nginx/sites-enabled/drupal
+        state: link
+      notify: reload nginx
+
+    - name: Test Nginx configuration
+      command: nginx -t
+      register: nginx_test
+      changed_when: false
+
+    - name: Display Nginx configuration test result
+      debug:
+        msg: "Nginx configuration test: {{ 'PASSED' if nginx_test.rc == 0 else 'FAILED' }}"
+
+    - name: Fail if Nginx configuration is invalid
+      fail:
+        msg: "Nginx configuration test failed: {{ nginx_test.stderr }}"
+      when: nginx_test.rc != 0
+
+    # Create Drupal directory structure if it doesn't exist
+    - name: Create Drupal installation directory
+      file:
+        path: "{{ DRUPAL_INSTALL_DIR }}"
+        state: directory
+        owner: "{{ DRUPAL_USER }}"
+        group: "{{ DRUPAL_GROUP }}"
+        mode: '0755'
+
+    - name: Create Drupal web root directory
+      file:
+        path: "{{ DRUPAL_WEB_ROOT }}"
+        state: directory
+        owner: "{{ DRUPAL_USER }}"
+        group: "{{ DRUPAL_GROUP }}"
+        mode: '0755'
+
+    # Check if Drupal is already installed
+    - name: Check if Drupal index.php exists
+      stat:
+        path: "{{ DRUPAL_WEB_ROOT }}/core"
+      register: drupal_core_check
+
+    - name: Create temporary index.php for testing (only if Drupal not installed)
+      copy:
+        content: |
+          <?php
+          phpinfo();
+          echo "<h1>Nginx + PHP-FPM is working!</h1>";
+          echo "<p>Server IP: {{ ansible_default_ipv4.address }}</p>";
+          echo "<p>Document Root: {{ DRUPAL_WEB_ROOT }}</p>";
+          echo "<p>Ready for Drupal installation</p>";
+        dest: "{{ DRUPAL_WEB_ROOT }}/index.php"
+        owner: "{{ DRUPAL_USER }}"
+        group: "{{ DRUPAL_GROUP }}"
+        mode: '0644'
+      when: not drupal_core_check.stat.exists
+
+    # Verification
+    - name: Verify Nginx installation
+      command: nginx -v
+      register: nginx_version_final
+      changed_when: false
+
+    - name: Display Nginx version
+      debug:
+        msg: "Nginx installed: {{ nginx_version_final.stderr }}"
+
+    - name: Check Nginx service status
+      command: systemctl is-active nginx
+      register: nginx_service_status
+      changed_when: false
+
+    - name: Display Nginx service status
+      debug:
+        msg: "Nginx service status: {{ nginx_service_status.stdout }}"
+
+    - name: Test PHP-FPM integration
+      uri:
+        url: "http://{{ ansible_default_ipv4.address }}/index.php"
+        method: GET
+        timeout: 10
+      register: php_test
+      failed_when: false
+
+    - name: Display PHP integration test result
+      debug:
+        msg: "PHP-FPM integration: {{ 'WORKING' if php_test.status == 200 else 'FAILED - Status: ' + (php_test.status|string if php_test.status is defined else 'Connection failed') }}"
+
+    - name: Confirm Nginx setup
+      debug:
+        msg: "✅ Nginx setup complete! Web server is ready for Drupal at http://{{ ansible_default_ipv4.address }}"
+
+  handlers:
+    - name: reload nginx
+      systemd:
+        name: nginx
+        state: reloaded

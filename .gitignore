@@ -1,0 +1,33 @@
+# Sensitive configuration files
+vars.yml
+drupal-vars.yml
+inventory
+
+# SSH keys
+*.pem
+*.key
+*_rsa
+*_ed25519
+
+# Ansible temporary files
+*.retry
+.ansible/
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Editor files
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Log files
+*.log

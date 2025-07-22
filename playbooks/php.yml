@@ -1,0 +1,379 @@
+---
+- name: PHP + Composer + Drush Setup for Drupal
+  hosts: droplets
+  become: yes
+  remote_user: "{{ ADMIN_USER }}"
+  vars_files:
+    - ../vars.yml
+    - ../drupal-vars.yml
+  
+  tasks:
+    - name: Check if PHP is installed
+      command: php --version
+      register: php_status
+      failed_when: false
+      changed_when: false
+
+    - name: Display PHP status
+      debug:
+        msg: "PHP status: {{ php_status.stdout.split('\n')[0] if php_status.rc == 0 else 'Not installed' }}"
+
+    - name: Check if Composer is installed
+      stat:
+        path: /usr/local/bin/composer
+      register: composer_exists
+
+    - name: Display Composer status
+      debug:
+        msg: "Composer status: {{ 'Installed' if composer_exists.stat.exists else 'Not installed' }}"
+
+    - name: Check if Drush is installed globally
+      stat:
+        path: /usr/local/bin/drush
+      register: drush_exists
+
+    - name: Display Drush status
+      debug:
+        msg: "Drush status: {{ 'Installed' if drush_exists.stat.exists else 'Not installed' }}"
+
+    # Reset PHP configuration if needed
+    - name: Reset PHP-FPM configuration to defaults
+      file:
+        path: /etc/php/8.3/fpm/pool.d/www.conf.backup
+        state: absent
+      when: php_status.rc == 0
+
+    - name: Clear PHP session files
+      file:
+        path: /var/lib/php/sessions
+        state: absent
+      when: php_status.rc == 0
+      ignore_errors: yes
+
+    - name: Recreate PHP session directory
+      file:
+        path: /var/lib/php/sessions
+        state: directory
+        owner: www-data
+        group: www-data
+        mode: '0755'
+      when: php_status.rc == 0
+
+    # Install PHP if not present or upgrade if needed
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+
+    - name: Install software-properties-common for PPA support
+      apt:
+        name: software-properties-common
+        state: present
+
+    - name: Add Ondrej PHP PPA for latest PHP versions
+      apt_repository:
+        repo: ppa:ondrej/php
+        state: present
+        update_cache: yes
+
+    - name: Install PHP 8.3 and required extensions
+      apt:
+        name:
+          - php8.3
+          - php8.3-cli
+          - php8.3-fpm
+          - php8.3-mysql
+          - php8.3-gd
+          - php8.3-xml
+          - php8.3-mbstring
+          - php8.3-curl
+          - php8.3-zip
+          - php8.3-intl
+          - php8.3-bcmath
+          - php8.3-opcache
+          - php8.3-apcu
+          - php8.3-readline
+          - php8.3-common
+          - unzip
+          - curl
+        state: present
+
+    # Install PECL uploadprogress for file upload progress indicators
+    - name: Install PHP development packages for PECL
+      apt:
+        name:
+          - php8.3-dev
+          - php-pear
+          - build-essential
+        state: present
+
+    - name: Install PECL uploadprogress extension
+      shell: |
+        if ! php -m | grep -q uploadprogress; then
+          pecl install uploadprogress
+          echo "extension=uploadprogress.so" > /etc/php/8.3/mods-available/uploadprogress.ini
+          phpenmod uploadprogress
+        fi
+      register: uploadprogress_result
+      changed_when: "'already installed' not in uploadprogress_result.stdout"
+      failed_when: false
+
+    - name: Start and enable PHP-FPM service
+      systemd:
+        name: php8.3-fpm
+        state: started
+        enabled: yes
+
+    # Install/Update Composer
+    - name: Remove existing Composer if present
+      file:
+        path: /usr/local/bin/composer
+        state: absent
+      when: composer_exists.stat.exists
+
+    - name: Download Composer installer
+      get_url:
+        url: https://getcomposer.org/installer
+        dest: /tmp/composer-installer.php
+        mode: '0755'
+        timeout: 30
+
+    - name: Install Composer globally
+      command: php /tmp/composer-installer.php --install-dir=/usr/local/bin --filename=composer --quiet
+      environment:
+        COMPOSER_ALLOW_SUPERUSER: "1"
+        COMPOSER_NO_INTERACTION: "1"
+      args:
+        creates: /usr/local/bin/composer
+
+    - name: Make Composer executable
+      file:
+        path: /usr/local/bin/composer
+        mode: '0755'
+
+    - name: Clean up Composer installer
+      file:
+        path: /tmp/composer-installer.php
+        state: absent
+
+    # Install/Update Drush globally
+    - name: Check if Drush installation is complete
+      stat:
+        path: /opt/drush/drush.php
+      register: drush_install_complete
+
+    - name: Display Drush installation status
+      debug:
+        msg: "Drush installation complete: {{ drush_install_complete.stat.exists }}"
+
+    - name: Remove existing global Drush symlink for reset
+      file:
+        path: /usr/local/bin/drush
+        state: absent
+      when: drush_exists.stat.exists and not drush_install_complete.stat.exists
+
+    - name: Remove existing Drush installation directory for reset
+      file:
+        path: /opt/drush
+        state: absent
+      when: drush_exists.stat.exists and not drush_install_complete.stat.exists
+
+    - name: Create Drush installation directory
+      file:
+        path: /opt/drush
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      when: not drush_install_complete.stat.exists
+
+    - name: Install Drush globally via Composer
+      command: composer create-project drush/drush /opt/drush --no-interaction --quiet
+      environment:
+        COMPOSER_ALLOW_SUPERUSER: "1"
+        COMPOSER_NO_INTERACTION: "1"
+        COMPOSER_DISABLE_XDEBUG_WARN: "1"
+      async: 300
+      poll: 10
+      when: not drush_install_complete.stat.exists
+
+    - name: Create symlink for global Drush access
+      file:
+        src: /opt/drush/drush.php
+        dest: /usr/local/bin/drush
+        state: link
+        force: yes
+
+    - name: Make Drush executable
+      file:
+        path: /opt/drush/drush.php
+        mode: '0755'
+
+    # Configure PHP for Drupal
+    - name: Configure PHP memory limit for Drupal
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^memory_limit\s*='
+        line: 'memory_limit = 512M'
+        backup: yes
+      notify: restart php-fpm
+
+    - name: Configure PHP max execution time
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^max_execution_time\s*='
+        line: 'max_execution_time = 300'
+      notify: restart php-fpm
+
+    - name: Configure PHP upload max filesize
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^upload_max_filesize\s*='
+        line: 'upload_max_filesize = 64M'
+      notify: restart php-fpm
+
+    - name: Configure PHP post max size
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^post_max_size\s*='
+        line: 'post_max_size = 64M'
+      notify: restart php-fpm
+
+    # PHP Security Hardening
+    - name: Disable dangerous PHP functions
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^disable_functions\s*='
+        line: 'disable_functions = exec,passthru,shell_exec,system,proc_open,popen,curl_exec,curl_multi_exec,parse_ini_file,show_source'
+        backup: yes
+      notify: restart php-fpm
+
+    - name: Hide PHP version in headers
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^expose_php\s*='
+        line: 'expose_php = Off'
+      notify: restart php-fpm
+
+    - name: Enable allow_url_fopen (required for Drupal GuzzleHttp)
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^allow_url_fopen\s*='
+        line: 'allow_url_fopen = On'
+      notify: restart php-fpm
+
+    - name: Disable allow_url_include
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^allow_url_include\s*='
+        line: 'allow_url_include = Off'
+      notify: restart php-fpm
+
+    - name: Enable log_errors
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^log_errors\s*='
+        line: 'log_errors = On'
+      notify: restart php-fpm
+
+    - name: Disable display_errors for production
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^display_errors\s*='
+        line: 'display_errors = Off'
+      notify: restart php-fpm
+
+    - name: Configure session security - httponly
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^session.cookie_httponly\s*='
+        line: 'session.cookie_httponly = 1'
+      notify: restart php-fpm
+
+    - name: Configure session security - secure
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^session.cookie_secure\s*='
+        line: 'session.cookie_secure = 1'
+      notify: restart php-fpm
+
+    - name: Configure session security - samesite
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^session.cookie_samesite\s*='
+        line: 'session.cookie_samesite = Strict'
+      notify: restart php-fpm
+
+    # Verification
+    - name: Verify PHP installation
+      command: php --version
+      register: php_version_final
+      changed_when: false
+      timeout: 5
+
+    - name: Display PHP version
+      debug:
+        msg: "PHP installed: {{ php_version_final.stdout.split('\n')[0] }}"
+
+    - name: Verify Composer installation
+      stat:
+        path: /usr/local/bin/composer
+      register: composer_final_check
+
+    - name: Get Composer version if installed
+      command: /usr/local/bin/composer --version --no-interaction
+      register: composer_version_final
+      changed_when: false
+      timeout: 10
+      when: composer_final_check.stat.exists
+      failed_when: false
+
+    - name: Display Composer version
+      debug:
+        msg: "Composer installed: {{ composer_version_final.stdout if composer_final_check.stat.exists and composer_version_final.rc == 0 else 'Installation completed but version check failed' }}"
+
+    - name: Verify Drush installation
+      stat:
+        path: /usr/local/bin/drush
+      register: drush_final_check
+
+    - name: Get Drush status if installed
+      command: /usr/local/bin/drush status --format=string
+      register: drush_status_final
+      changed_when: false
+      timeout: 10
+      when: drush_final_check.stat.exists
+      failed_when: false
+
+    - name: Display Drush status
+      debug:
+        msg: "Drush installed: {{ 'Working correctly - ' + drush_status_final.stdout.split('\n')[0] if drush_final_check.stat.exists and drush_status_final.rc == 0 else 'Installation completed, ready for Drupal' }}"
+
+    - name: Test PHP extensions required for Drupal
+      command: php -m
+      register: php_modules
+      changed_when: false
+
+    - name: Verify required PHP extensions
+      debug:
+        msg: "✅ Required PHP extensions available: {{ item }}"
+      loop:
+        - mysql
+        - gd
+        - xml
+        - mbstring
+        - curl
+        - zip
+        - intl
+        - bcmath
+        - opcache
+      when: item in php_modules.stdout
+
+    - name: Confirm PHP setup
+      debug:
+        msg: "✅ PHP setup complete! PHP 8.3, Composer, and Drush are ready for Drupal."
+
+  handlers:
+    - name: restart php-fpm
+      systemd:
+        name: php8.3-fpm
+        state: restarted

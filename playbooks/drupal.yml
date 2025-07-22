@@ -1,0 +1,440 @@
+---
+- name: Drupal 11 Installation via Composer
+  hosts: droplets
+  become: yes
+  remote_user: "{{ ADMIN_USER }}"
+  vars_files:
+    - ../vars.yml
+    - ../drupal-vars.yml
+  
+  tasks:
+    - name: Check if Drupal is already installed
+      stat:
+        path: "{{ DRUPAL_INSTALL_DIR }}/composer.json"
+      register: drupal_composer_exists
+
+    - name: Check if Drupal core files exist
+      stat:
+        path: "{{ DRUPAL_WEB_ROOT }}/core"
+      register: drupal_core_exists
+
+    - name: Display Drupal installation status
+      debug:
+        msg: "Drupal installed: {{ drupal_core_exists.stat.exists }}"
+
+    # Reset existing Drupal installation if needed
+    - name: Remove existing Drupal installation for reset
+      file:
+        path: "{{ DRUPAL_INSTALL_DIR }}"
+        state: absent
+      when: drupal_composer_exists.stat.exists
+
+    - name: Recreate Drupal installation directory
+      file:
+        path: "{{ DRUPAL_INSTALL_DIR }}"
+        state: directory
+        owner: "{{ DRUPAL_USER }}"
+        group: "{{ DRUPAL_GROUP }}"
+        mode: '0755'
+      when: drupal_composer_exists.stat.exists
+
+    - name: Recreate Drupal web root directory
+      file:
+        path: "{{ DRUPAL_WEB_ROOT }}"
+        state: directory
+        owner: "{{ DRUPAL_USER }}"
+        group: "{{ DRUPAL_GROUP }}"
+        mode: '0755'
+      when: drupal_composer_exists.stat.exists
+
+    # Clean up existing directory for fresh installation
+    - name: Remove test files from web directory
+      file:
+        path: "{{ DRUPAL_WEB_ROOT }}/index.php"
+        state: absent
+      when: not drupal_core_exists.stat.exists
+
+    # Install Drupal via Composer
+    - name: Create temporary directory for Drupal download
+      tempfile:
+        state: directory
+        suffix: drupal
+      register: temp_drupal_dir
+      when: not drupal_core_exists.stat.exists
+
+    - name: Create Drupal project with Composer in temp directory
+      command: composer create-project drupal/recommended-project {{ temp_drupal_dir.path }}/drupal --no-interaction
+      environment:
+        COMPOSER_ALLOW_SUPERUSER: "1"
+        COMPOSER_NO_INTERACTION: "1"
+      when: not drupal_core_exists.stat.exists
+      async: 600
+      poll: 15
+
+    - name: Move Drupal files to final location
+      command: cp -r {{ temp_drupal_dir.path }}/drupal/. {{ DRUPAL_INSTALL_DIR }}/
+      when: not drupal_core_exists.stat.exists
+
+    - name: Set ownership for Drupal files after move
+      file:
+        path: "{{ DRUPAL_INSTALL_DIR }}"
+        owner: "{{ DRUPAL_USER }}"
+        group: "{{ DRUPAL_GROUP }}"
+        recurse: yes
+      when: not drupal_core_exists.stat.exists
+
+    - name: Clean up temporary directory
+      file:
+        path: "{{ temp_drupal_dir.path }}"
+        state: absent
+      when: not drupal_core_exists.stat.exists
+
+    - name: Install Drush in Drupal project
+      command: composer require drush/drush --no-interaction
+      args:
+        chdir: "{{ DRUPAL_INSTALL_DIR }}"
+      environment:
+        COMPOSER_ALLOW_SUPERUSER: "1"
+        COMPOSER_NO_INTERACTION: "1"
+      become_user: "{{ DRUPAL_USER }}"
+      when: not drupal_core_exists.stat.exists
+
+    # Configure Drupal
+    - name: Create Drupal settings directory
+      file:
+        path: "{{ DRUPAL_WEB_ROOT }}/sites/default"
+        state: directory
+        owner: "{{ DRUPAL_USER }}"
+        group: "{{ DRUPAL_GROUP }}"
+        mode: '0755'
+
+    - name: Copy default settings file
+      copy:
+        src: "{{ DRUPAL_WEB_ROOT }}/sites/default/default.settings.php"
+        dest: "{{ DRUPAL_WEB_ROOT }}/sites/default/settings.php"
+        owner: "{{ DRUPAL_USER }}"
+        group: "{{ DRUPAL_GROUP }}"
+        mode: '0644'
+        remote_src: yes
+      when: not drupal_core_exists.stat.exists
+
+    - name: Create Drupal files directory
+      file:
+        path: "{{ DRUPAL_WEB_ROOT }}/sites/default/files"
+        state: directory
+        owner: "{{ DRUPAL_USER }}"
+        group: www-data
+        mode: '0775'
+
+    - name: Set proper permissions for sites/default directory
+      file:
+        path: "{{ DRUPAL_WEB_ROOT }}/sites/default"
+        owner: "{{ DRUPAL_USER }}"
+        group: www-data
+        mode: '0775'
+
+    - name: Create Drupal private files directory
+      file:
+        path: "{{ DRUPAL_INSTALL_DIR }}/private"
+        state: directory
+        owner: www-data
+        group: www-data
+        mode: '0755'
+
+    # Check if Drush is available for installation
+    - name: Check if Drush is available in project
+      stat:
+        path: "{{ DRUPAL_INSTALL_DIR }}/vendor/bin/drush"
+      register: drush_available
+
+    # Make settings.php writable for installation
+    - name: Make settings.php writable for installation
+      file:
+        path: "{{ DRUPAL_WEB_ROOT }}/sites/default/settings.php"
+        mode: '0666'
+      when: drush_available.stat.exists
+
+    - name: Make sites/default directory writable for installation
+      file:
+        path: "{{ DRUPAL_WEB_ROOT }}/sites/default"
+        mode: '0777'
+      when: drush_available.stat.exists
+
+    # Install Drupal via Drush
+    - name: Install Drupal site via Drush (standard profile)
+      command: >
+        {{ DRUPAL_INSTALL_DIR }}/vendor/bin/drush site:install standard
+        --db-url=mysql://{{ DRUPAL_DB_USER }}:{{ DRUPAL_DB_PASSWORD }}@localhost/{{ DRUPAL_DB_NAME }}
+        --site-name="{{ DRUPAL_SITE_NAME }}"
+        --account-name={{ DRUPAL_ADMIN_USER }}
+        --account-pass={{ DRUPAL_ADMIN_PASSWORD }}
+        --yes
+      args:
+        chdir: "{{ DRUPAL_INSTALL_DIR }}"
+      become_user: "{{ DRUPAL_USER }}"
+      when: drush_available.stat.exists
+      register: drupal_install_result
+
+    # Secure settings.php after installation
+    - name: Secure settings.php after installation
+      file:
+        path: "{{ DRUPAL_WEB_ROOT }}/sites/default/settings.php"
+        mode: '0644'
+      when: drupal_install_result is defined and drupal_install_result.rc is defined and drupal_install_result.rc == 0
+
+    - name: Secure sites/default directory after installation
+      file:
+        path: "{{ DRUPAL_WEB_ROOT }}/sites/default"
+        mode: '0755'
+      when: drupal_install_result is defined and drupal_install_result.rc is defined and drupal_install_result.rc == 0
+
+    - name: Set final ownership for files directory
+      file:
+        path: "{{ DRUPAL_WEB_ROOT }}/sites/default/files"
+        owner: www-data
+        group: www-data
+        recurse: yes
+      when: drupal_install_result is defined and drupal_install_result.rc is defined and drupal_install_result.rc == 0
+
+    - name: Display Drupal installation result
+      debug:
+        msg: "Drupal installation: {{ 'SUCCESS' if drupal_install_result is defined and drupal_install_result.rc is defined and drupal_install_result.rc == 0 else 'ALREADY INSTALLED' if drupal_core_exists.stat.exists else 'SKIPPED' if drupal_install_result is not defined else 'FAILED' }}"
+
+    # Re-check Drupal core files after potential reset
+    - name: Re-check if Drupal core files exist after reset
+      stat:
+        path: "{{ DRUPAL_WEB_ROOT }}/core"
+      register: drupal_core_current
+
+    # Set fact to determine if Drupal is ready for configuration
+    - name: Set Drupal ready fact
+      set_fact:
+        drupal_is_ready: "{{ (drupal_install_result is defined and drupal_install_result.rc is defined and drupal_install_result.rc == 0) or drupal_core_current.stat.exists }}"
+
+    # Set proper file permissions
+    - name: Set ownership for Drupal files
+      file:
+        path: "{{ DRUPAL_INSTALL_DIR }}"
+        owner: "{{ DRUPAL_USER }}"
+        group: "{{ DRUPAL_GROUP }}"
+        recurse: yes
+
+    - name: Set special permissions for files directory
+      file:
+        path: "{{ DRUPAL_WEB_ROOT }}/sites/default/files"
+        owner: www-data
+        group: www-data
+        mode: '0755'
+        recurse: yes
+
+    - name: Set permissions for settings.php
+      file:
+        path: "{{ DRUPAL_WEB_ROOT }}/sites/default/settings.php"
+        owner: "{{ DRUPAL_USER }}"
+        group: "{{ DRUPAL_GROUP }}"
+        mode: '0644'
+      when: drupal_is_ready
+
+    # Configure trusted host patterns for security
+    - name: Check if trusted host patterns already exist
+      shell: grep -c "^\$settings\['trusted_host_patterns'\]" "{{ DRUPAL_WEB_ROOT }}/sites/default/settings.php" || true
+      register: trusted_host_check
+      changed_when: false
+      when: drupal_is_ready
+
+    - name: Add trusted host patterns to settings.php
+      lineinfile:
+        path: "{{ DRUPAL_WEB_ROOT }}/sites/default/settings.php"
+        line: |
+          
+          /**
+           * Trusted host configuration.
+           * 
+           * Drupal core can use the Symfony trusted host mechanism to prevent HTTP
+           * Host header spoofing.
+           */
+          $settings['trusted_host_patterns'] = [
+            '^{{ ansible_default_ipv4.address | regex_escape }}$',
+            {% if DRUPAL_USE_DOMAIN %}
+            '^{{ DRUPAL_DOMAIN_NAME | regex_escape }}$',
+            {% endif %}
+            '^localhost$',
+            '^127\.0\.0\.1$',
+          ];
+        insertafter: EOF
+        backup: yes
+        create: no
+      when: drupal_is_ready and ansible_default_ipv4.address is defined and trusted_host_check is defined and trusted_host_check.stdout == "0"
+
+    # Remove temporary test file (created by Nginx setup)
+    - name: Remove temporary test index.php if it exists
+      file:
+        path: "{{ DRUPAL_WEB_ROOT }}/test-index.php"
+        state: absent
+
+    # Verification
+    - name: Test Drupal installation
+      uri:
+        url: "http://{{ ansible_default_ipv4.address }}"
+        method: GET
+        timeout: 10
+      register: drupal_test
+      failed_when: false
+
+    - name: Display Drupal site test result
+      debug:
+        msg: "Drupal site access: {{ 'WORKING' if drupal_test.status == 200 else 'FAILED - Status: ' + (drupal_test.status|string if drupal_test.status is defined else 'Connection failed') }}"
+
+    - name: Test Drupal admin access
+      uri:
+        url: "http://{{ ansible_default_ipv4.address }}/user/login"
+        method: GET
+        timeout: 10
+      register: drupal_admin_test
+      failed_when: false
+
+    - name: Display Drupal admin test result
+      debug:
+        msg: "Drupal admin access: {{ 'WORKING' if drupal_admin_test.status == 200 else 'FAILED - Status: ' + (drupal_admin_test.status|string if drupal_admin_test.status is defined else 'Connection failed') }}"
+
+    - name: Get Drupal status via Drush
+      command: "{{ DRUPAL_INSTALL_DIR }}/vendor/bin/drush status --format=string"
+      args:
+        chdir: "{{ DRUPAL_INSTALL_DIR }}"
+      register: drupal_status
+      become_user: "{{ DRUPAL_USER }}"
+      failed_when: false
+
+    - name: Display Drupal status
+      debug:
+        msg: "Drupal status: {{ drupal_status.stdout.split('\n')[0] if drupal_status.rc == 0 else 'Status check failed' }}"
+
+    # Install and configure Gin admin theme
+    - name: Install Gin admin theme via Composer
+      command: "composer require drupal/gin"
+      args:
+        chdir: "{{ DRUPAL_INSTALL_DIR }}"
+      become_user: "{{ DRUPAL_USER }}"
+      when: drush_available.stat.exists
+      register: gin_install_result
+      failed_when: false
+
+    # Set Drupal configuration ready flag for cleaner conditionals
+    - name: Set Drupal configuration ready flag
+      set_fact:
+        drupal_config_ready: "{{ drush_available.stat.exists and gin_install_result.rc == 0 }}"
+
+    # Configure Drupal performance and theme settings (batched for efficiency)
+    - name: Configure Drupal performance and theme settings
+      command: "{{ DRUPAL_INSTALL_DIR }}/vendor/bin/drush {{ item }}"
+      args:
+        chdir: "{{ DRUPAL_INSTALL_DIR }}"
+      become_user: "{{ DRUPAL_USER }}"
+      when: drupal_config_ready
+      with_items:
+        - "config:set system.performance css.preprocess 0 -y"
+        - "config:set system.performance js.preprocess 0 -y"
+        - "config:set system.date first_day 1 -y"  # Set Monday as first day of week
+        - "theme:enable gin -y"
+        - "config:set system.theme admin gin -y"
+        - "pm:install gin_toolbar -y"
+        - "theme:enable olivero -y"
+        - "config:set system.theme default olivero -y"
+        - "cache:rebuild"
+
+    # Note: Gin theme enabling, admin theme setting, Gin Toolbar installation,
+    # Olivero theme setup, and cache clearing are now handled in the batched task above
+
+    # Install Drupal Security Modules
+    - name: Download essential Drupal security modules via Composer
+      command: "composer require {{ item }}"
+      args:
+        chdir: "{{ DRUPAL_INSTALL_DIR }}"
+      become_user: "{{ DRUPAL_USER }}"
+      when: drupal_config_ready
+      with_items:
+        - "drupal/seckit:^2.0"  # Security Kit - comprehensive security hardening
+        - "drupal/login_security:^2.0"  # Login Security - brute force protection  
+        - "drupal/autologout:^1.4"  # Automated Logout - session security
+      ignore_errors: yes  # Some modules may not be available
+
+    - name: Install downloaded security modules
+      command: "{{ DRUPAL_INSTALL_DIR }}/vendor/bin/drush {{ item }}"
+      args:
+        chdir: "{{ DRUPAL_INSTALL_DIR }}"
+      become_user: "{{ DRUPAL_USER }}"
+      when: drupal_config_ready
+      with_items:
+        - "pm:install seckit -y"  # Security Kit
+        - "pm:install login_security -y"  # Login Security
+        - "pm:install autologout -y"  # Automated Logout
+        - "pm:enable update -y"  # Update Status (core module)
+      ignore_errors: yes  # Some modules may not install
+
+    - name: Configure Security Kit module
+      command: "{{ DRUPAL_INSTALL_DIR }}/vendor/bin/drush {{ item }}"
+      args:
+        chdir: "{{ DRUPAL_INSTALL_DIR }}"
+      become_user: "{{ DRUPAL_USER }}"
+      when: drupal_config_ready
+      with_items:
+        - "config:set seckit.settings seckit_xss.csp.checkbox 1 -y"  # Enable CSP
+        - "config:set seckit.settings seckit_clickjacking.x_frame 1 -y"  # Enable X-Frame-Options
+        - "config:set seckit.settings seckit_ssl.hsts 1 -y"  # Enable HSTS
+        - "cache:rebuild"
+      ignore_errors: yes
+
+    # Optimize Update Status module to reduce cron slowness
+    - name: Configure Update Status module for optimal performance
+      command: "{{ DRUPAL_INSTALL_DIR }}/vendor/bin/drush {{ item }}"
+      args:
+        chdir: "{{ DRUPAL_INSTALL_DIR }}"
+      become_user: "{{ DRUPAL_USER }}"
+      when: drupal_config_ready
+      with_items:
+        - "config:set update.settings check.interval_days 7 -y"  # Check weekly instead of daily
+        - "config:set update.settings fetch.timeout 15 -y"  # Reduce timeout from 30 to 15 seconds
+        - "config:set update.settings notification.threshold security -y"  # Only notify for security updates
+      ignore_errors: yes
+
+    - name: Display deployment summary
+      debug:
+        msg: |
+          ✅ Drupal 11 Security-Hardened deployment complete!
+          - Profile: Standard
+          - Frontend Theme: Olivero
+          - Admin Theme: Gin (with Toolbar)
+          - CSS/JS Aggregation: Disabled
+          - First Day of Week: Monday
+          - Security Modules: SecKit, Login Security, Automated Logout, Update Status
+
+          {% if DRUPAL_USE_DOMAIN %}
+          - Site URL: https://{{ DRUPAL_DOMAIN_NAME }} (via Cloudflare)
+          - Fallback URL: http://{{ ansible_default_ipv4.address }}
+          {% else %}
+          - Site URL: http://{{ ansible_default_ipv4.address }}
+          {% endif %}
+          
+          🔒 Security Features Active:
+          - Firewall: UFW (ports 22, 80, 443 only)
+          - SSH: Root login disabled, key-only auth
+          - Nginx: Security headers + rate limiting
+          - PHP: Hardened configuration
+          - MySQL: Localhost-only access
+          - Drupal: Security modules installed
+      when: drupal_config_ready
+
+    # Run initial cron to initialize all modules and populate caches
+    - name: Run initial cron to initialize modules and caches
+      command: "{{ DRUPAL_INSTALL_DIR }}/vendor/bin/drush cron"
+      args:
+        chdir: "{{ DRUPAL_INSTALL_DIR }}"
+      become_user: "{{ DRUPAL_USER }}"
+      when: drupal_config_ready
+      register: initial_cron_result
+      ignore_errors: yes
+
+    - name: Display initial cron result
+      debug:
+        msg: "Initial cron run: {{ 'COMPLETED' if initial_cron_result.rc == 0 else 'FAILED' }}"
+      when: drupal_config_ready

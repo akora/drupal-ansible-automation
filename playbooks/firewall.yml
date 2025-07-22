@@ -1,0 +1,81 @@
+---
+- name: Configure UFW Firewall Security
+  hosts: droplets
+  become: yes
+  vars:
+    # Security-focused firewall rules
+    allowed_ports:
+      - { port: '22', proto: 'tcp', comment: 'SSH access' }
+      - { port: '80', proto: 'tcp', comment: 'HTTP web traffic' }
+      - { port: '443', proto: 'tcp', comment: 'HTTPS web traffic' }
+    
+    # Optional: Restrict SSH to specific IPs (uncomment and configure as needed)
+    # ssh_allowed_ips:
+    #   - "YOUR_OFFICE_IP/32"
+    #   - "YOUR_HOME_IP/32"
+
+  tasks:
+    - name: Install UFW firewall
+      apt:
+        name: ufw
+        state: present
+        update_cache: yes
+
+    - name: Reset UFW to defaults
+      ufw:
+        state: reset
+      
+    - name: Configure UFW default policies
+      ufw:
+        direction: "{{ item.direction }}"
+        policy: "{{ item.policy }}"
+      with_items:
+        - { direction: 'incoming', policy: 'deny' }
+        - { direction: 'outgoing', policy: 'allow' }
+        - { direction: 'routed', policy: 'deny' }
+
+    - name: Allow essential ports
+      ufw:
+        rule: allow
+        port: "{{ item.port }}"
+        proto: "{{ item.proto }}"
+        comment: "{{ item.comment }}"
+      with_items: "{{ allowed_ports }}"
+
+    # Optional: Restrict SSH to specific IPs
+    # - name: Allow SSH from specific IPs only
+    #   ufw:
+    #     rule: allow
+    #     port: '22'
+    #     proto: tcp
+    #     src: "{{ item }}"
+    #     comment: "SSH from trusted IP"
+    #   with_items: "{{ ssh_allowed_ips | default([]) }}"
+    #   when: ssh_allowed_ips is defined
+
+    - name: Enable UFW logging
+      ufw:
+        logging: 'low'
+
+    - name: Enable UFW firewall
+      ufw:
+        state: enabled
+
+    - name: Check UFW status
+      command: ufw status verbose
+      register: ufw_status
+      changed_when: false
+
+    - name: Display UFW status
+      debug:
+        msg: "{{ ufw_status.stdout_lines }}"
+
+    - name: Verify firewall is active
+      command: ufw status
+      register: ufw_check
+      changed_when: false
+      failed_when: "'Status: active' not in ufw_check.stdout"
+
+    - name: Confirm firewall setup
+      debug:
+        msg: "🔒 UFW Firewall configured successfully! Only ports 22 (SSH), 80 (HTTP), and 443 (HTTPS) are accessible."

@@ -1,0 +1,198 @@
+{% if DRUPAL_USE_DOMAIN and DRUPAL_BLOCK_IP_ACCESS %}
+# IP Access Control - Block or redirect direct IP access
+server {
+    listen 80;
+    server_name {{ ansible_default_ipv4.address }};
+    
+    {% if DRUPAL_IP_BLOCK_METHOD == "redirect" %}
+    # Redirect IP access to domain
+    return 301 https://{{ DRUPAL_DOMAIN_NAME }}$request_uri;
+    {% elif DRUPAL_IP_BLOCK_METHOD == "block" %}
+    # Block IP access with 403 Forbidden
+    return 403;
+    {% else %}
+    # Close connection (Nginx 444 status)
+    return 444;
+    {% endif %}
+}
+{% endif %}
+
+# Main server block
+server {
+    listen 80;
+    
+    # Flexible server name - IP initially, domain later
+    {% if DRUPAL_USE_DOMAIN %}
+    server_name {{ DRUPAL_DOMAIN_NAME }};
+    {% else %}
+    server_name {{ ansible_default_ipv4.address }};
+    {% endif %}
+    
+    # Also accept requests by IP for flexibility during development
+    {% if DRUPAL_IP_ACCESS %}
+    # Accept IP-based requests as fallback
+    {% endif %}
+    
+    {% if CLOUDFLARE_SSL %}
+    # Cloudflare configuration
+    # Trust Cloudflare IPs for real client IP detection
+    set_real_ip_from 173.245.48.0/20;
+    set_real_ip_from 103.21.244.0/22;
+    set_real_ip_from 103.22.200.0/22;
+    set_real_ip_from 103.31.4.0/22;
+    set_real_ip_from 141.101.64.0/18;
+    set_real_ip_from 108.162.192.0/18;
+    set_real_ip_from 190.93.240.0/20;
+    set_real_ip_from 188.114.96.0/20;
+    set_real_ip_from 197.234.240.0/22;
+    set_real_ip_from 198.41.128.0/17;
+    set_real_ip_from 162.158.0.0/15;
+    set_real_ip_from 104.16.0.0/13;
+    set_real_ip_from 104.24.0.0/14;
+    set_real_ip_from 172.64.0.0/13;
+    set_real_ip_from 131.0.72.0/22;
+    real_ip_header CF-Connecting-IP;
+    real_ip_recursive on;
+    
+    # Handle Cloudflare Flexible SSL
+    # Detect if request came via HTTPS through Cloudflare
+    set $https_forwarded "";
+    if ($http_cf_visitor ~ '{"scheme":"https"}')
+    {
+        set $https_forwarded "on";
+    }
+    {% endif %}
+    
+    root {{ DRUPAL_WEB_ROOT }};
+    index index.php index.html index.htm;
+    
+    # Enhanced Security Headers
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-XSS-Protection "1; mode=block" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    
+    # Connection limiting (zones defined in http block)
+    limit_conn conn_limit_per_ip 20;
+    
+    # Gzip compression
+    gzip on;
+    gzip_vary on;
+    gzip_min_length 1024;
+    gzip_proxied any;
+    gzip_comp_level 6;
+    gzip_types
+        text/plain
+        text/css
+        text/xml
+        text/javascript
+        application/javascript
+        application/xml+rss
+        application/json;
+    
+    # Main location block for Drupal
+    location / {
+        # Apply general rate limiting
+        limit_req zone=general burst=20 nodelay;
+        try_files $uri $uri/ /index.php?$query_string;
+    }
+    
+    # Drupal login/auth endpoints - stricter rate limiting
+    location ~ ^/(user/login|user/register|user/password) {
+        limit_req zone=login burst=15 nodelay;
+        try_files $uri $uri/ /index.php?$query_string;
+    }
+    
+    # Handle PHP files
+    location ~ \.php$ {
+        # Apply general rate limiting to PHP execution
+        limit_req zone=general burst=20 nodelay;
+        
+        include snippets/fastcgi-php.conf;
+        fastcgi_pass unix:/var/run/php/php8.3-fpm.sock;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        include fastcgi_params;
+        
+        {% if CLOUDFLARE_SSL %}
+        # Pass HTTPS status for Cloudflare Flexible SSL
+        fastcgi_param HTTPS $https_forwarded;
+        {% endif %}
+        
+        # Security
+        fastcgi_hide_header X-Powered-By;
+        
+        # Timeout settings
+        fastcgi_read_timeout 300;
+        fastcgi_connect_timeout 300;
+        fastcgi_send_timeout 300;
+    }
+    
+    # Drupal specific locations
+    location = /favicon.ico {
+        log_not_found off;
+        access_log off;
+    }
+    
+    location = /robots.txt {
+        allow all;
+        log_not_found off;
+        access_log off;
+    }
+    
+    # Deny access to sensitive files
+    location ~ /\. {
+        deny all;
+        access_log off;
+        log_not_found off;
+    }
+    
+    location ~ ~$ {
+        deny all;
+        access_log off;
+        log_not_found off;
+    }
+    
+    # Deny access to Drupal configuration files
+    location ~ ^/sites/.*/private/ {
+        deny all;
+    }
+    
+    location ~ ^/sites/[^/]+/files/.*\.php$ {
+        deny all;
+    }
+    
+    # Block access to vendor directory (but allow core/assets/vendor)
+    location ~ ^/vendor/ {
+        deny all;
+    }
+    
+    # Allow access to core assets vendor files (jQuery, etc.)
+    location ~ ^/core/assets/vendor/ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+        log_not_found off;
+    }
+    
+    # Block access to composer files
+    location ~ composer\.(json|lock)$ {
+        deny all;
+    }
+    
+    # Block access to .git directories
+    location ~ /\.git {
+        deny all;
+    }
+    
+    # Handle static files with proper caching
+    location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+        log_not_found off;
+    }
+    
+    # Error and access logs
+    error_log /var/log/nginx/drupal_error.log;
+    access_log /var/log/nginx/drupal_access.log;
+}

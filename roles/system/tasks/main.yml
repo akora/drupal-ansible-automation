@@ -1,0 +1,14 @@
+---
+- name: Set timezone to UTC
+  community.general.timezone:
+    name: UTC
+
+- name: Ensure en_US.UTF-8 locale is present
+  community.general.locale_gen:
+    name: en_US.UTF-8
+    state: present
+
+- name: Set default locale to en_US.UTF-8
+  ansible.builtin.command:
+    cmd: "localectl set-locale LANG=en_US.UTF-8"
+  changed_when: false
