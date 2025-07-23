@@ -303,6 +303,71 @@
         line: 'session.cookie_samesite = Strict'
       notify: restart php-fpm
 
+    # OPcache Performance Configuration for Drupal
+    - name: Enable OPcache
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^opcache.enable\s*='
+        line: 'opcache.enable = 1'
+        backup: yes
+      notify: restart php-fpm
+
+    - name: Configure OPcache memory consumption
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^opcache.memory_consumption\s*='
+        line: 'opcache.memory_consumption = 256'
+      notify: restart php-fpm
+
+    - name: Configure OPcache interned strings buffer
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^opcache.interned_strings_buffer\s*='
+        line: 'opcache.interned_strings_buffer = 16'
+      notify: restart php-fpm
+
+    - name: Configure OPcache max accelerated files
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^opcache.max_accelerated_files\s*='
+        line: 'opcache.max_accelerated_files = 10000'
+      notify: restart php-fpm
+
+    - name: Configure OPcache revalidate frequency
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^opcache.revalidate_freq\s*='
+        line: 'opcache.revalidate_freq = 2'
+      notify: restart php-fpm
+
+    - name: Enable OPcache fast shutdown
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^opcache.fast_shutdown\s*='
+        line: 'opcache.fast_shutdown = 1'
+      notify: restart php-fpm
+
+    - name: Enable OPcache validation timestamps (production setting)
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^opcache.validate_timestamps\s*='
+        line: 'opcache.validate_timestamps = 1'
+      notify: restart php-fpm
+
+    - name: Configure OPcache save comments (required for Drupal)
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^opcache.save_comments\s*='
+        line: 'opcache.save_comments = 1'
+      notify: restart php-fpm
+
+    - name: Configure OPcache load comments (required for Drupal)
+      lineinfile:
+        path: /etc/php/8.3/fpm/php.ini
+        regexp: '^opcache.load_comments\s*='
+        line: 'opcache.load_comments = 1'
+      notify: restart php-fpm
+
     # Verification
     - name: Verify PHP installation
       command: php --version
