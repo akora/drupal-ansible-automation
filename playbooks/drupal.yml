@@ -20,39 +20,44 @@
 
     - name: Display Drupal installation status
       debug:
-        msg: "Drupal installed: {{ drupal_core_exists.stat.exists }}"
+        msg: "Drupal installed: {{ drupal_core_exists.stat.exists }} (after cleanup: {{ drupal_core_exists_after_cleanup.stat.exists if drupal_core_exists_after_cleanup is defined else 'N/A' }})"
 
     # Reset existing Drupal installation if needed
-    - name: Remove existing Drupal installation for reset
-      file:
-        path: "{{ DRUPAL_INSTALL_DIR }}"
-        state: absent
+    - name: Remove all contents from existing Drupal installation
+      shell: "rm -rf {{ DRUPAL_INSTALL_DIR }}/* {{ DRUPAL_INSTALL_DIR }}/.*"
+      args:
+        warn: false
       when: drupal_composer_exists.stat.exists
+      failed_when: false
 
-    - name: Recreate Drupal installation directory
+    - name: Ensure Drupal installation directory exists
       file:
         path: "{{ DRUPAL_INSTALL_DIR }}"
         state: directory
         owner: "{{ DRUPAL_USER }}"
         group: "{{ DRUPAL_GROUP }}"
         mode: '0755'
-      when: drupal_composer_exists.stat.exists
 
-    - name: Recreate Drupal web root directory
+    - name: Ensure Drupal web root directory exists
       file:
         path: "{{ DRUPAL_WEB_ROOT }}"
         state: directory
         owner: "{{ DRUPAL_USER }}"
         group: "{{ DRUPAL_GROUP }}"
         mode: '0755'
-      when: drupal_composer_exists.stat.exists
+
+    # Re-check Drupal installation status after cleanup
+    - name: Re-check if Drupal core files exist after cleanup
+      stat:
+        path: "{{ DRUPAL_WEB_ROOT }}/core"
+      register: drupal_core_exists_after_cleanup
 
     # Clean up existing directory for fresh installation
     - name: Remove test files from web directory
       file:
         path: "{{ DRUPAL_WEB_ROOT }}/index.php"
         state: absent
-      when: not drupal_core_exists.stat.exists
+      when: not drupal_core_exists_after_cleanup.stat.exists
 
     # Install Drupal via Composer
     - name: Create temporary directory for Drupal download
@@ -60,20 +65,20 @@
         state: directory
         suffix: drupal
       register: temp_drupal_dir
-      when: not drupal_core_exists.stat.exists
+      when: not drupal_core_exists_after_cleanup.stat.exists
 
     - name: Create Drupal project with Composer in temp directory
       command: composer create-project drupal/recommended-project {{ temp_drupal_dir.path }}/drupal --no-interaction
       environment:
         COMPOSER_ALLOW_SUPERUSER: "1"
         COMPOSER_NO_INTERACTION: "1"
-      when: not drupal_core_exists.stat.exists
+      when: not drupal_core_exists_after_cleanup.stat.exists
       async: 600
       poll: 15
 
     - name: Move Drupal files to final location
       command: cp -r {{ temp_drupal_dir.path }}/drupal/. {{ DRUPAL_INSTALL_DIR }}/
-      when: not drupal_core_exists.stat.exists
+      when: not drupal_core_exists_after_cleanup.stat.exists
 
     - name: Set ownership for Drupal files after move
       file:
@@ -81,13 +86,19 @@
         owner: "{{ DRUPAL_USER }}"
         group: "{{ DRUPAL_GROUP }}"
         recurse: yes
-      when: not drupal_core_exists.stat.exists
+      when: not drupal_core_exists_after_cleanup.stat.exists
 
     - name: Clean up temporary directory
       file:
         path: "{{ temp_drupal_dir.path }}"
         state: absent
-      when: not drupal_core_exists.stat.exists
+      when: not drupal_core_exists_after_cleanup.stat.exists
+
+    # Check if Drush is available
+    - name: Check if Drush is available
+      stat:
+        path: "{{ DRUPAL_INSTALL_DIR }}/vendor/bin/drush"
+      register: drush_available
 
     - name: Install Drush in Drupal project
       command: composer require drush/drush --no-interaction
@@ -97,7 +108,7 @@
         COMPOSER_ALLOW_SUPERUSER: "1"
         COMPOSER_NO_INTERACTION: "1"
       become_user: "{{ DRUPAL_USER }}"
-      when: not drupal_core_exists.stat.exists
+      when: not drush_available.stat.exists
 
     # Configure Drupal
     - name: Create Drupal settings directory
@@ -108,6 +119,12 @@
         group: "{{ DRUPAL_GROUP }}"
         mode: '0755'
 
+    # Check if settings.php exists
+    - name: Check if settings.php exists
+      stat:
+        path: "{{ DRUPAL_WEB_ROOT }}/sites/default/settings.php"
+      register: settings_php_exists
+
     - name: Copy default settings file
       copy:
         src: "{{ DRUPAL_WEB_ROOT }}/sites/default/default.settings.php"
@@ -116,7 +133,7 @@
         group: "{{ DRUPAL_GROUP }}"
         mode: '0644'
         remote_src: yes
-      when: not drupal_core_exists.stat.exists
+      when: not settings_php_exists.stat.exists
 
     - name: Create Drupal files directory
       file:
@@ -140,12 +157,6 @@
         owner: www-data
         group: www-data
         mode: '0755'
-
-    # Check if Drush is available for installation
-    - name: Check if Drush is available in project
-      stat:
-        path: "{{ DRUPAL_INSTALL_DIR }}/vendor/bin/drush"
-      register: drush_available
 
     # Make settings.php writable for installation
     - name: Make settings.php writable for installation
@@ -198,7 +209,7 @@
 
     - name: Display Drupal installation result
       debug:
-        msg: "Drupal installation: {{ 'SUCCESS' if drupal_install_result is defined and drupal_install_result.rc is defined and drupal_install_result.rc == 0 else 'ALREADY INSTALLED' if drupal_core_exists.stat.exists else 'SKIPPED' if drupal_install_result is not defined else 'FAILED' }}"
+        msg: "Drupal installation: {{ 'SUCCESS' if drupal_install_result is defined and drupal_install_result.rc is defined and drupal_install_result.rc == 0 else 'ALREADY INSTALLED' if drupal_core_exists_after_cleanup.stat.exists else 'SKIPPED' if drupal_install_result is not defined else 'FAILED' }}"
 
     # Re-check Drupal core files after potential reset
     - name: Re-check if Drupal core files exist after reset
@@ -305,9 +316,47 @@
       become_user: "{{ DRUPAL_USER }}"
       failed_when: false
 
-    - name: Display Drupal status
+    - name: Parse Drupal status output
+      set_fact:
+        drupal_status_parsed: "{{ drupal_status.stdout.split('\n')[0].split('\t') if drupal_status.rc == 0 else [] }}"
+      when: drupal_status.rc == 0
+
+    - name: Display Drupal status header
       debug:
-        msg: "Drupal status: {{ drupal_status.stdout.split('\n')[0] if drupal_status.rc == 0 else 'Status check failed' }}"
+        msg: "🔍 Drupal System Status:"
+      when: drupal_status.rc == 0 and drupal_status_parsed|length > 0
+
+    - name: Display Drupal status details
+      debug:
+        msg:
+          - "Drupal Version: {{ drupal_status_parsed[0] | default('Unknown') }}"
+          - "Site URL: {{ drupal_status_parsed[1] | default('Unknown') }}"
+          - "Database Type: {{ drupal_status_parsed[2] | default('Unknown') }}"
+          - "Database Host: {{ drupal_status_parsed[3] | default('Unknown') }}"
+          - "Database Port: {{ drupal_status_parsed[4] | default('Unknown') }}"
+          - "Database User: {{ drupal_status_parsed[5] | default('Unknown') }}"
+          - "Database Name: {{ drupal_status_parsed[7] | default('Unknown') }}"
+          - "Connection Status: {{ drupal_status_parsed[8] | default('Unknown') }}"
+          - "Bootstrap Status: {{ drupal_status_parsed[9] | default('Unknown') }}"
+          - "Default Theme: {{ drupal_status_parsed[10] | default('Unknown') }}"
+          - "Admin Theme: {{ drupal_status_parsed[11] | default('Unknown') }}"
+          - "PHP Binary: {{ drupal_status_parsed[12] | default('Unknown') }}"
+          - "OS: {{ drupal_status_parsed[14] | default('Unknown') }}"
+          - "PHP Version: {{ drupal_status_parsed[15] | default('Unknown') }}"
+          - "Drush Path: {{ drupal_status_parsed[16] | default('Unknown') }}"
+          - "Drush Version: {{ drupal_status_parsed[17] | default('Unknown') }}"
+          - "Install Profile: {{ drupal_status_parsed[20] | default('Unknown') }}"
+          - "Root Directory: {{ drupal_status_parsed[21] | default('Unknown') }}"
+          - "Settings File: {{ drupal_status_parsed[22] | default('Unknown') }}"
+          - "Site Directory: {{ drupal_status_parsed[23] | default('Unknown') }}"
+          - "Files Directory: {{ drupal_status_parsed[26] | default('Unknown') }}"
+          - "Config Sync Directory: {{ drupal_status_parsed[28] | default('Unknown') }}"
+      when: drupal_status.rc == 0 and drupal_status_parsed|length > 0
+
+    - name: Display Drupal status error
+      debug:
+        msg: "❌ Status check failed or returned no data"
+      when: drupal_status.rc != 0 or drupal_status_parsed|length == 0
 
     # Install and configure Gin admin theme
     - name: Install Gin admin theme via Composer
@@ -397,31 +446,96 @@
         - "config:set update.settings notification.threshold security -y"  # Only notify for security updates
       ignore_errors: yes
 
-    - name: Display deployment summary
+    - name: Display deployment header
       debug:
-        msg: |
-          ✅ Drupal 11 Security-Hardened deployment complete!
-          - Profile: Standard
-          - Frontend Theme: Olivero
-          - Admin Theme: Gin (with Toolbar)
-          - CSS/JS Aggregation: Disabled
-          - First Day of Week: Monday
-          - Security Modules: SecKit, Login Security, Automated Logout, Update Status
+        msg:
+          - ""
+          - "╔══════════════════════════════════════════════════════════════════════════════════════╗"
+          - "║                    🚀 DRUPAL 11 DEPLOYMENT COMPLETE                                 ║"
+          - "╚══════════════════════════════════════════════════════════════════════════════════════╝"
+      when: drupal_config_ready
 
-          {% if DRUPAL_USE_DOMAIN %}
-          - Site URL: https://{{ DRUPAL_DOMAIN_NAME }} (via Cloudflare)
-          - Fallback URL: http://{{ ansible_default_ipv4.address }}
-          {% else %}
-          - Site URL: http://{{ ansible_default_ipv4.address }}
-          {% endif %}
-          
-          🔒 Security Features Active:
-          - Firewall: UFW (ports 22, 80, 443 only)
-          - SSH: Root login disabled, key-only auth
-          - Nginx: Security headers + rate limiting
-          - PHP: Hardened configuration
-          - MySQL: Localhost-only access
-          - Drupal: Security modules installed
+    - name: Display site configuration
+      debug:
+        msg:
+          - "📋 SITE CONFIGURATION:"
+          - "├─ Installation Profile: Standard"
+          - "├─ Frontend Theme: Olivero (default)"
+          - "├─ Admin Theme: Gin (with Toolbar)"
+          - "├─ CSS/JS Aggregation: Disabled (development mode)"
+          - "├─ First Day of Week: Monday"
+          - "└─ Update Notifications: Security updates only (weekly check)"
+      when: drupal_config_ready
+
+    - name: Display access information
+      debug:
+        msg:
+          - "🌐 ACCESS INFORMATION:"
+          - "├─ Primary URL: https://{{ DRUPAL_DOMAIN_NAME }} (via Cloudflare)"
+          - "├─ Direct IP Access: http://{{ ansible_default_ipv4.address }}"
+          - "└─ SSL/TLS: Managed by Cloudflare"
+      when: drupal_config_ready and DRUPAL_USE_DOMAIN
+
+    - name: Display access information (no domain)
+      debug:
+        msg:
+          - "🌐 ACCESS INFORMATION:"
+          - "├─ Site URL: http://{{ ansible_default_ipv4.address }}"
+          - "└─ SSL/TLS: Not configured (HTTP only)"
+      when: drupal_config_ready and not DRUPAL_USE_DOMAIN
+
+    - name: Display security hardening
+      debug:
+        msg:
+          - "🛡️  SECURITY HARDENING ACTIVE:"
+          - "├─ Network Security:"
+          - "│  ├─ UFW Firewall: Enabled (SSH:22, HTTP:80, HTTPS:443 only)"
+          - "│  └─ Rate Limiting: Nginx + Cloudflare protection"
+          - "├─ SSH Security:"
+          - "│  ├─ Root Login: Disabled"
+          - "│  ├─ Password Auth: Disabled (key-only)"
+          - "│  └─ Connection Rate Limiting: Enabled"
+          - "├─ Web Server (Nginx):"
+          - "│  ├─ Security Headers: Enabled"
+          - "│  ├─ Request Rate Limiting: Enabled"
+          - "│  └─ Server Tokens: Hidden"
+          - "├─ PHP Security:"
+          - "│  ├─ Version: {{ ansible_php_version | default('8.3') }}"
+          - "│  ├─ Expose PHP: Disabled"
+          - "│  └─ Error Display: Disabled"
+          - "├─ Database (MySQL):"
+          - "│  ├─ Remote Root Access: Disabled"
+          - "│  ├─ Localhost-only Binding: Enabled"
+          - "│  └─ Dedicated User: drupal_user"
+          - "└─ Drupal Security Modules:"
+          - "   ├─ SecKit: Content Security Policy + Security headers"
+          - "   ├─ Login Security: Brute force protection"
+          - "   ├─ Automated Logout: Session timeout"
+          - "   └─ Update Status: Security monitoring"
+      when: drupal_config_ready
+
+    - name: Display system information
+      debug:
+        msg:
+          - "📊 SYSTEM INFORMATION:"
+          - "├─ Server OS: {{ ansible_distribution }} {{ ansible_distribution_version }}"
+          - "├─ Server IP: {{ ansible_default_ipv4.address }}"
+          - "├─ PHP Version: {{ ansible_php_version | default('8.3') }}"
+          - "├─ MySQL Version: {{ ansible_mysql_version | default('8.0') }}"
+          - "├─ Drupal Root: {{ DRUPAL_INSTALL_DIR }}/web"
+          - "└─ Deployment Time: {{ ansible_date_time.iso8601 }}"
+      when: drupal_config_ready
+
+    - name: Display deployment status and next steps
+      debug:
+        msg:
+          - "✅ Deployment Status: SUCCESS"
+          - ""
+          - "🔗 Next Steps:"
+          - "├─ Access your site and complete the initial setup"
+          - "├─ Configure additional security modules as needed"
+          - "├─ Set up automated backups (recommended)"
+          - "└─ Monitor security updates regularly"
       when: drupal_config_ready
 
     # Run initial cron to initialize all modules and populate caches

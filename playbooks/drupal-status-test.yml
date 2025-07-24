@@ -1,0 +1,152 @@
+---
+- name: Test Drupal Status Display (Safe - No Changes)
+  hosts: droplets
+  become: yes
+  remote_user: "{{ ADMIN_USER }}"
+  vars_files:
+    - ../vars.yml
+    - ../drupal-vars.yml
+  
+  tasks:
+    - name: Check if Drush is available
+      stat:
+        path: "{{ DRUPAL_INSTALL_DIR }}/vendor/bin/drush"
+      register: drush_available
+
+    - name: Get Drupal status via Drush
+      command: "{{ DRUPAL_INSTALL_DIR }}/vendor/bin/drush status --format=tsv"
+      args:
+        chdir: "{{ DRUPAL_INSTALL_DIR }}"
+      become_user: "{{ DRUPAL_USER }}"
+      when: drush_available.stat.exists
+      register: drupal_status
+      failed_when: false
+
+    - name: Parse Drupal status output
+      set_fact:
+        drupal_status_parsed: "{{ drupal_status.stdout.split('\n')[0].split('\t') if drupal_status.rc == 0 else [] }}"
+      when: drupal_status.rc == 0
+
+    - name: Display Drupal status header
+      debug:
+        msg: "🔍 Drupal System Status:"
+      when: drupal_status.rc == 0 and drupal_status_parsed|length > 0
+
+    - name: Display Drupal status details
+      debug:
+        msg:
+          - "Drupal Version: {{ drupal_status_parsed[0] | default('Unknown') }}"
+          - "Site URL: {{ drupal_status_parsed[1] | default('Unknown') }}"
+          - "Database Type: {{ drupal_status_parsed[2] | default('Unknown') }}"
+          - "Database Host: {{ drupal_status_parsed[3] | default('Unknown') }}"
+          - "Database Port: {{ drupal_status_parsed[4] | default('Unknown') }}"
+          - "Database User: {{ drupal_status_parsed[5] | default('Unknown') }}"
+          - "Database Name: {{ drupal_status_parsed[7] | default('Unknown') }}"
+          - "Connection Status: {{ drupal_status_parsed[8] | default('Unknown') }}"
+          - "Bootstrap Status: {{ drupal_status_parsed[9] | default('Unknown') }}"
+          - "Default Theme: {{ drupal_status_parsed[10] | default('Unknown') }}"
+          - "Admin Theme: {{ drupal_status_parsed[11] | default('Unknown') }}"
+          - "PHP Binary: {{ drupal_status_parsed[12] | default('Unknown') }}"
+          - "OS: {{ drupal_status_parsed[14] | default('Unknown') }}"
+          - "PHP Version: {{ drupal_status_parsed[15] | default('Unknown') }}"
+          - "Drush Path: {{ drupal_status_parsed[16] | default('Unknown') }}"
+          - "Drush Version: {{ drupal_status_parsed[17] | default('Unknown') }}"
+          - "Install Profile: {{ drupal_status_parsed[20] | default('Unknown') }}"
+          - "Root Directory: {{ drupal_status_parsed[21] | default('Unknown') }}"
+          - "Settings File: {{ drupal_status_parsed[22] | default('Unknown') }}"
+          - "Site Directory: {{ drupal_status_parsed[23] | default('Unknown') }}"
+          - "Files Directory: {{ drupal_status_parsed[26] | default('Unknown') }}"
+          - "Config Sync Directory: {{ drupal_status_parsed[28] | default('Unknown') }}"
+      when: drupal_status.rc == 0 and drupal_status_parsed|length > 0
+
+    - name: Display Drupal status error
+      debug:
+        msg: "❌ Status check failed or returned no data"
+      when: drupal_status.rc != 0 or drupal_status_parsed|length == 0
+
+    - name: Display deployment header
+      debug:
+        msg:
+          - ""
+          - "╔══════════════════════════════════════════════════════════════════════════════════════╗"
+          - "║                    🚀 DRUPAL 11 DEPLOYMENT COMPLETE                                 ║"
+          - "╚══════════════════════════════════════════════════════════════════════════════════════╝"
+
+    - name: Display site configuration
+      debug:
+        msg:
+          - "📋 SITE CONFIGURATION:"
+          - "├─ Installation Profile: Standard"
+          - "├─ Frontend Theme: Olivero (default)"
+          - "├─ Admin Theme: Gin (with Toolbar)"
+          - "├─ CSS/JS Aggregation: Disabled (development mode)"
+          - "├─ First Day of Week: Monday"
+          - "└─ Update Notifications: Security updates only (weekly check)"
+
+    - name: Display access information
+      debug:
+        msg:
+          - "🌐 ACCESS INFORMATION:"
+          - "├─ Primary URL: https://{{ DRUPAL_DOMAIN_NAME }} (via Cloudflare)"
+          - "├─ Direct IP Access: http://{{ ansible_default_ipv4.address }}"
+          - "└─ SSL/TLS: Managed by Cloudflare"
+      when: DRUPAL_USE_DOMAIN
+
+    - name: Display access information (no domain)
+      debug:
+        msg:
+          - "🌐 ACCESS INFORMATION:"
+          - "├─ Site URL: http://{{ ansible_default_ipv4.address }}"
+          - "└─ SSL/TLS: Not configured (HTTP only)"
+      when: not DRUPAL_USE_DOMAIN
+
+    - name: Display security hardening
+      debug:
+        msg:
+          - "🛡️  SECURITY HARDENING ACTIVE:"
+          - "├─ Network Security:"
+          - "│  ├─ UFW Firewall: Enabled (SSH:22, HTTP:80, HTTPS:443 only)"
+          - "│  └─ Rate Limiting: Nginx + Cloudflare protection"
+          - "├─ SSH Security:"
+          - "│  ├─ Root Login: Disabled"
+          - "│  ├─ Password Auth: Disabled (key-only)"
+          - "│  └─ Connection Rate Limiting: Enabled"
+          - "├─ Web Server (Nginx):"
+          - "│  ├─ Security Headers: Enabled"
+          - "│  ├─ Request Rate Limiting: Enabled"
+          - "│  └─ Server Tokens: Hidden"
+          - "├─ PHP Security:"
+          - "│  ├─ Version: {{ ansible_php_version | default('8.3') }}"
+          - "│  ├─ Expose PHP: Disabled"
+          - "│  └─ Error Display: Disabled"
+          - "├─ Database (MySQL):"
+          - "│  ├─ Remote Root Access: Disabled"
+          - "│  ├─ Localhost-only Binding: Enabled"
+          - "│  └─ Dedicated User: drupal_user"
+          - "└─ Drupal Security Modules:"
+          - "   ├─ SecKit: Content Security Policy + Security headers"
+          - "   ├─ Login Security: Brute force protection"
+          - "   ├─ Automated Logout: Session timeout"
+          - "   └─ Update Status: Security monitoring"
+
+    - name: Display system information
+      debug:
+        msg:
+          - "📊 SYSTEM INFORMATION:"
+          - "├─ Server OS: {{ ansible_distribution }} {{ ansible_distribution_version }}"
+          - "├─ Server IP: {{ ansible_default_ipv4.address }}"
+          - "├─ PHP Version: {{ ansible_php_version | default('8.3') }}"
+          - "├─ MySQL Version: {{ ansible_mysql_version | default('8.0') }}"
+          - "├─ Drupal Root: {{ DRUPAL_INSTALL_DIR }}/web"
+          - "└─ Deployment Time: {{ ansible_date_time.iso8601 }}"
+
+    - name: Display deployment status and next steps
+      debug:
+        msg:
+          - "✅ Deployment Status: SUCCESS"
+          - ""
+          - "🔗 Next Steps:"
+          - "├─ Access your site and complete the initial setup"
+          - "├─ Configure additional security modules as needed"
+          - "├─ Set up automated backups (recommended)"
+          - "└─ Monitor security updates regularly"
